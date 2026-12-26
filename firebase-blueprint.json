@@ -1,0 +1,87 @@
+{
+  "entities": {
+    "Trade": {
+      "title": "Trade",
+      "description": "A single executed trade record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "type": { "type": "string", "enum": ["BUY", "SELL"] },
+        "status": { "type": "string", "enum": ["OPEN", "CLOSED", "CANCELLED"] },
+        "entryPrice": { "type": "number" },
+        "tp1": { "type": "number" },
+        "tp2": { "type": "number" },
+        "tp3": { "type": "number" },
+        "sl": { "type": "number" },
+        "exitPrice": { "type": "number" },
+        "pnl": { "type": "number" },
+        "riskAmount": { "type": "number" },
+        "positionSize": { "type": "number" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "closedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "type", "entryPrice", "timestamp"]
+    },
+    "Signal": {
+      "title": "Signal",
+      "description": "An AI-scored trading signal.",
+      "type": "object",
+      "properties": {
+        "symbol": { "type": "string" },
+        "score": { "type": "integer" },
+        "reasoning": { "type": "string" },
+        "sentiment": { "type": "string" },
+        "indicators": { "type": "object" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["symbol", "score", "timestamp"]
+    },
+    "Performance": {
+      "title": "Performance",
+      "description": "Historical account performance data points.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "balance": { "type": "number" },
+        "equity": { "type": "number" },
+        "drawdown": { "type": "number" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "balance", "equity", "timestamp"]
+    },
+    "BotConfig": {
+      "title": "BotConfig",
+      "description": "User-specific bot configuration.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "isTradingEnabled": { "type": "boolean" },
+        "maxRiskPerTrade": { "type": "number" },
+        "dailyMaxDrawdown": { "type": "number" },
+        "weeklyMaxDrawdown": { "type": "number" },
+        "minRR": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId"]
+    }
+  },
+  "firestore": {
+    "/trades/{tradeId}": {
+      "schema": "Trade",
+      "description": "Executed trades collection."
+    },
+    "/signals/{signalId}": {
+      "schema": "Signal",
+      "description": "Historical AI signals."
+    },
+    "/performance/{recordId}": {
+      "schema": "Performance",
+      "description": "Performance history for charts."
+    },
+    "/configs/{userId}": {
+      "schema": "BotConfig",
+      "description": "Bot settings per user."
+    }
+  }
+}

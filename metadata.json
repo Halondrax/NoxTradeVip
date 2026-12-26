@@ -1,0 +1,8 @@
+{
+  "name": "Nox Rel TraDing",
+  "description": "Professional-grade automated trading terminal for Forex and Crypto. Features proprietary quant engines, ATR-based risk management, multi-level take profits, and AI-scored signal analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

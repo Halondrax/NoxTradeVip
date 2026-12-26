@@ -1,0 +1,62 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helpers ---
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(data) { return isSignedIn() && data.userId == request.auth.uid; }
+    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+
+    // --- Validation Helpers ---
+    function isValidTrade(data) {
+      return data.userId == request.auth.uid 
+          && data.symbol is string && data.symbol.size() <= 20
+          && data.type in ['BUY', 'SELL']
+          && data.status in ['OPEN', 'CLOSED', 'CANCELLED']
+          && data.entryPrice is number
+          && data.timestamp is timestamp;
+    }
+
+    function isValidConfig(data) {
+      return data.userId == request.auth.uid
+          && (data.maxRiskPerTrade == null || (data.maxRiskPerTrade is number && data.maxRiskPerTrade >= 0 && data.maxRiskPerTrade <= 5))
+          && (data.isTradingEnabled == null || data.isTradingEnabled is bool);
+    }
+
+    // --- Collection Matches ---
+    
+    match /trades/{tradeId} {
+      allow get: if isOwner(existing());
+      allow list: if isOwner(resource.data);
+      allow create: if isSignedIn() && isValidTrade(incoming()) && tradeId.size() < 128;
+      allow update: if isOwner(existing()) && isValidTrade(incoming()) && (
+        // Only allow status changes and exit details
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'exitPrice', 'pnl', 'closedAt', 'tp1', 'tp2', 'tp3', 'sl'])
+      );
+    }
+
+    match /performance/{recordId} {
+      allow get: if isOwner(existing());
+      allow list: if isOwner(resource.data);
+      allow create: if isSignedIn() && isOwner(incoming()) && incoming().balance is number;
+    }
+
+    match /signals/{signalId} {
+      allow read: if isSignedIn(); // Signals are global for all users
+      // Users cannot create or update signals - only system-level (in theory)
+      // but for this MVP we'll allow system logic to write them. 
+      // If we had a cloud function we'd restrict further.
+    }
+
+    match /configs/{userId} {
+      allow get: if isSignedIn() && userId == request.auth.uid;
+      allow create, update: if isSignedIn() && userId == request.auth.uid && isValidConfig(incoming());
+    }
+  }
+}
