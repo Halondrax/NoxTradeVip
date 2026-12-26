@@ -61,12 +61,45 @@ const fetchLuxAlgoQuote = async (symbol: string): Promise<ForexQuote | undefined
   }
 };
 
+// Thrown when a symbol is not publicly traded, so no provider can ever price it.
+export class UnlistedSymbolError extends Error {}
+
+// Private companies. Their tickers belong to unrelated companies on Yahoo
+// (OPEN is Opendoor, ANTH was Anthera), so they must never be looked up.
+const UNLISTED_SYMBOLS = new Set(['OPEN', 'ANTH']);
+
+const MAX_CANDLES = 300;
+
+// Merge hourly candles into 2h candles (Yahoo has no 2h interval).
+const mergeToTwoHours = (candles: Candle[]): Candle[] => {
+  const bucketMs = 2 * 60 * 60 * 1000;
+  const merged: Candle[] = [];
+  let currentBucket = -1;
+  for (const candle of candles) {
+    const bucket = Math.floor(Date.parse(candle.datetime) / bucketMs);
+    const last = merged[merged.length - 1];
+    if (last && bucket === currentBucket) {
+      last.high = Math.max(last.high, candle.high);
+      last.low = Math.min(last.low, candle.low);
+      last.close = candle.close;
+    } else {
+      merged.push({ ...candle });
+      currentBucket = bucket;
+    }
+  }
+  return merged;
+};
+
 export const fetchMarketData = async (symbol: string, interval: string = '5min'): Promise<MarketResponse> => {
   const cacheKey = `${symbol}_${interval}`;
   const cachedData = cache.get<MarketResponse>(cacheKey);
   
   if (cachedData) {
     return cachedData;
+  }
+
+  if (UNLISTED_SYMBOLS.has(symbol.toUpperCase())) {
+    throw new UnlistedSymbolError(`${symbol} is not publicly traded`);
   }
 
   // Normalize symbol
@@ -225,6 +258,10 @@ const fetchFromYahooFinance = async (symbol: string, interval: string): Promise<
       if (base === 'XAU') {
         // GC=F is COMEX gold futures (spot gold proxy). Never use 'GOLD' — that is Barrick Gold Corp stock (~$38).
         yahooSymbols = ['GC=F'];
+      } else if (base === 'XAG') {
+        yahooSymbols = ['SI=F']; // COMEX silver futures
+      } else if (base === 'CL') {
+        yahooSymbols = ['CL=F']; // NYMEX WTI crude futures
       } else {
         yahooSymbols = [`${base}${quote}=X`];
       }
@@ -239,7 +276,12 @@ const fetchFromYahooFinance = async (symbol: string, interval: string): Promise<
         'AMZN': ['AMZN'],
         'TSLA': ['TSLA'],
         'META': ['META'],
-        'SPCX': ['SPACE'] // Assuming SPCX -> SpaceX -> Not publicly traded, but we can leave SPCX as fallback, or use a related ETF
+        'PALT': ['PLTR'],
+        'BRCM': ['AVGO'],
+        'ROBIN': ['HOOD'],
+        'NEBI': ['NBIS'],
+        'CORE': ['CRWV'],
+        'CIBC': ['MSTR.TO'] // Strategy CDR (CAD hedged)
       };
       if (stockMap[symbol.toUpperCase()]) {
         yahooSymbols = stockMap[symbol.toUpperCase()];
@@ -249,22 +291,26 @@ const fetchFromYahooFinance = async (symbol: string, interval: string): Promise<
     for (const sym of yahooSymbols) {
       try {
         // Interval mapping
-        const intervalMap: Record<string, string> = {
-          '1min': '1m',
-          '5min': '5m',
-          '15min': '15m',
-          '30min': '30m',
-          '1h': '1h',
-          '1day': '1d'
+        // Ranges are wide enough for the signal engine, which needs 50+ candles.
+        const intervalMap: Record<string, { interval: string; range: string }> = {
+          '1min': { interval: '1m', range: '5d' },
+          '5min': { interval: '5m', range: '5d' },
+          '15min': { interval: '15m', range: '1mo' },
+          '30min': { interval: '30m', range: '1mo' },
+          '1h': { interval: '1h', range: '3mo' },
+          '2h': { interval: '1h', range: '3mo' },
+          '4h': { interval: '4h', range: '6mo' },
+          '1day': { interval: '1d', range: '1y' }
         };
-        const yfInterval = intervalMap[interval] || '5m';
+        const yahooRequest = intervalMap[interval] || intervalMap['5min'];
 
-        const response = await axios.get(`${apiConfig.yahooFinance.baseUrl}/${sym}`, {
+        const response = await axios.get(`${apiConfig.yahooFinance.baseUrl}/${encodeURIComponent(sym)}`, {
           params: {
-            interval: yfInterval,
-            range: '5d',
+            ...yahooRequest,
             includePrePost: false
-          }
+          },
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          timeout: marketSettings.requestTimeout
         });
 
         if (!response.data.chart?.result?.length) continue;
@@ -275,14 +321,18 @@ const fetchFromYahooFinance = async (symbol: string, interval: string): Promise<
 
         if (!timestamps || !quotes || !quotes.close) continue;
 
-        return timestamps.map((t: number, i: number) => ({
+        const candles: Candle[] = timestamps.map((t: number, i: number) => ({
           datetime: new Date(t * 1000).toISOString(),
           open: parseFloat(quotes.open[i] || quotes.close[i]),
           high: parseFloat(quotes.high[i] || quotes.close[i]),
           low: parseFloat(quotes.low[i] || quotes.close[i]),
           close: parseFloat(quotes.close[i])
         })).filter((c: any) => c.close > 0);
+        if (!candles.length) continue;
+
+        return (interval === '2h' ? mergeToTwoHours(candles) : candles).slice(-MAX_CANDLES);
       } catch (e) {
+        console.warn(`Yahoo Finance failed for ${sym}:`, (e as Error).message);
         continue;
       }
     }
@@ -301,6 +351,8 @@ const fetchFromBinance = async (symbol: string, interval: string): Promise<Candl
       '15min': '15m',
       '30min': '30m',
       '1h': '1h',
+      '2h': '2h',
+      '4h': '4h',
       '1day': '1d'
     };
     const binanceInterval = intervalMap[interval] || '5m';
@@ -309,7 +361,8 @@ const fetchFromBinance = async (symbol: string, interval: string): Promise<Candl
         symbol,
         interval: binanceInterval,
         limit: 100
-      }
+      },
+      timeout: marketSettings.requestTimeout
     });
 
     return response.data.map((v: any) => ({

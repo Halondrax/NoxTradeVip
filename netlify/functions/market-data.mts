@@ -1,4 +1,4 @@
-import { fetchMarketData } from '../../src/services/marketData.ts'
+import { fetchMarketData, UnlistedSymbolError } from '../../src/services/marketData.ts'
 
 const jsonResponse = (body: unknown, status = 200) =>
   Response.json(body, {
@@ -40,6 +40,10 @@ export default async (request: Request) => {
       quote: marketResponse.quote,
     })
   } catch (error) {
+    if (error instanceof UnlistedSymbolError) {
+      return jsonResponse({ status: 'error', error: error.message }, 404)
+    }
+
     console.error('Market data request failed', error)
 
     return jsonResponse(
